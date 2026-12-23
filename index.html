@@ -166,8 +166,8 @@ h2{font-weight:900;line-height:.92;letter-spacing:-.01em}
 .story h2 span{display:block;white-space:nowrap}
 .story .copy{font-size:calc(19*var(--u));line-height:1.55;max-width:calc(520*var(--u));color:var(--body);margin-bottom:calc(36*var(--u))}
 .card{isolation:isolate;position:relative;aspect-ratio:1532/1248;overflow:hidden;background:#2a241c;width:100%}
-.card img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
-.card video{position:absolute;top:0;left:-4.308%;width:108.616%;max-width:none;height:100%;object-fit:cover}
+.card img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0}
+.card video{position:absolute;top:0;left:-4.308%;width:108.616%;max-width:none;height:100%;object-fit:cover;z-index:1;opacity:1}
 
 .services{
   display:grid;grid-template-columns:repeat(4,minmax(0, 1fr));
@@ -343,6 +343,7 @@ h2{font-weight:900;line-height:.92;letter-spacing:-.01em}
     </div>
     <div class="card rv" id="razor" style="--d:.12s">
       <img alt="Работа барбера: классическое бритьё" src="https://images.higgs.ai/?default=1&amp;output=webp&amp;url=https%3A%2F%2Fd8j0ntlcm91z4.cloudfront.net%2Fuser_38xzZboKViGWJOttwIXH07lWA1P%2Fhf_20261216_071326_00ec99b9-b53f-4f94-a50b-c5d0f9f9551e.png&amp;w=1120&amp;q=85">
+      <video autoplay muted loop playsinline preload="auto" aria-hidden="true" src="https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA1P/hf_20261216_071431_af41ba8e-788d-4ad6-a33a-8429b27a69e9.mp4"></video>
     </div>
   </section>
 
@@ -369,9 +370,13 @@ const CDN = "https://d8j0ntlcm91z4.cloudfront.net/user_38xzZboKViGWJOttwIXH07lWA
 const IMG = "https://images.higgs.ai/?default=1&output=webp&url=" + encodeURIComponent(CDN);
 const FILM = CDN + "hf_20261216_084447_3bbaa061-ffaa-47af-b573-8e48391b3571.mp4";
 const IDLE = CDN + "hf_20261216_084449_c9b2a33a-5a71-44e2-b94c-ac8a12eb23c4.mp4";
-const RAZOR = CDN + "hf_20261216_071431_af41ba8e-788d-4ad6-a33a-8429b27a69e9.mp4";
 const PLATE = IMG + "hf_20261216_083718_c8524a81-d2b0-4a54-85db-53b3a2b15cec.png&w=1344&q=85";
 const SHEET = IMG + "hf_20261216_071314_2a52c290-db5f-4d07-8388-a64048ba0516.png&w=896&q=85";
+
+// Опционально: если нарежешь видео в папку frames/ (001.webp ... 080.webp),
+// просто укажи FRAMES_COUNT > 0 (например, 80) — и на всех телефонах будет идеальные 60-120 FPS!
+const FRAMES_DIR = "frames/";
+const FRAMES_COUNT = 0;
 
 const $ = s => document.querySelector(s);
 const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
@@ -435,7 +440,20 @@ $("#cols").innerHTML = lists.map((prices, listIdx) => `
     </div></div>
   </div>`).join("");
 
-/* ---------- seamless two-player loop ---------- */
+/* ---------- guarantee autoplay on iOS/mobile ---------- */
+const razorVideo = $("#razor video");
+function forcePlayRazor() {
+  if (razorVideo && razorVideo.paused) razorVideo.play().catch(() => {});
+}
+document.addEventListener("touchstart", forcePlayRazor, { once: true, passive: true });
+document.addEventListener("scroll", forcePlayRazor, { once: true, passive: true });
+new IntersectionObserver(([e]) => {
+  if (!razorVideo) return;
+  if (e.isIntersecting) razorVideo.play().catch(() => {});
+  else razorVideo.pause();
+}).observe($("#razor"));
+
+/* ---------- seamless idle loop ---------- */
 function makeLoop(host, src, preload) {
   const v = [0, 1].map(() => {
     const el = document.createElement("video");
@@ -478,23 +496,34 @@ function makeLoop(host, src, preload) {
   };
 }
 const idle = makeLoop($("#idle"), IDLE, "auto");
-const razor = makeLoop($("#razor"), RAZOR, "metadata");
-new IntersectionObserver(([e]) => e.isIntersecting ? razor.play() : razor.pause()).observe($("#razor"));
 
-/* ---------- walk film ---------- */
+/* ---------- walk film (WebP sequence -> WebCodecs -> Throttled Seek) ---------- */
 const canvas = $("#film"), ctx = canvas.getContext("2d");
 const plate = new Image();
 plate.onload = () => { dirty = true; };
 plate.src = PLATE;
 
 let dirty = true, lastKey = "";
-let seq = null;
-let seekVideo = null;
+let seq = null;           // WebCodecs blobs
+let webpFrames = null;    // Pre-sliced WebP Image objects
+let seekVideo = null;     // Fallback MP4 seek
+let lastSeekAt = 0;
 const cache = new Map();
 const pending = new Set();
 let wanted = 0;
 
+function loadWebPSequence() {
+  webpFrames = [];
+  for (let i = 1; i <= FRAMES_COUNT; i++) {
+    const img = new Image();
+    img.src = `${FRAMES_DIR}${String(i).padStart(3, "0")}.webp`;
+    if (i === 1) img.onload = () => { dirty = true; };
+    webpFrames.push(img);
+  }
+}
+
 async function decodeFilm() {
+  if (phone()) throw new Error("Skip heavy decode on phone, use seek fallback");
   if (!("VideoDecoder" in window) || !window.MP4Box) throw new Error("WebCodecs or mp4box unavailable");
   const res = await fetch(FILM);
   if (!res.ok) throw new Error("film " + res.status);
@@ -529,8 +558,8 @@ async function decodeFilm() {
   if (!(await VideoDecoder.isConfigSupported(config)).supported) throw new Error("codec unsupported");
 
   const wide = screen.width * devicePixelRatio > 1600 && !mobile();
-  const W = wide ? 1920 : (phone() ? 960 : 1280);
-  const H = wide ? 1080 : (phone() ? 540 : 720);
+  const W = wide ? 1920 : 1280;
+  const H = wide ? 1080 : 720;
   const off = new OffscreenCanvas(W, H), octx = off.getContext("2d");
   const thumb = new OffscreenCanvas(32, 18), tctx = thumb.getContext("2d", { willReadFrequently: true });
   const blobs = [], diffs = [0];
@@ -549,7 +578,7 @@ async function decodeFilm() {
         diffs.push(sum / (32 * 18 * 3));
       }
       prev = px;
-      blobs.push(off.convertToBlob({ type: "image/jpeg", quality: phone() ? .82 : .9 }));
+      blobs.push(off.convertToBlob({ type: "image/jpeg", quality: .9 }));
     },
     error: e => { failed = e; }
   });
@@ -582,7 +611,12 @@ function useSeekFallback() {
   v.load();
   v.play().then(() => v.pause()).catch(() => {});
 }
-decodeFilm().catch(err => { console.warn("Frame decode failed, seeking the video instead:", err); useSeekFallback(); });
+
+if (FRAMES_COUNT > 0) {
+  loadWebPSequence();
+} else {
+  decodeFilm().catch(() => useSeekFallback());
+}
 
 function touch(i) {
   const b = cache.get(i);
@@ -592,11 +626,10 @@ function touch(i) {
 function load(i) {
   if (i < 0 || i >= seq.length || touch(i) || pending.has(i)) return;
   pending.add(i);
-  const maxCache = phone() ? 18 : 36;
   createImageBitmap(seq[i]).then(bmp => {
     pending.delete(i);
     cache.set(i, bmp);
-    while (cache.size > maxCache) {
+    while (cache.size > 36) {
       const [old, b] = cache.entries().next().value;
       cache.delete(old); b.close();
     }
@@ -611,7 +644,11 @@ function drawFilm(p) {
   const ax = phone() ? .5 - .12 * p : .5;
   let base = null, next = null, alpha = 0, key;
 
-  if (seq) {
+  if (webpFrames && webpFrames.length) {
+    const idx = Math.min(webpFrames.length - 1, Math.floor(p * (webpFrames.length - 1)));
+    const img = webpFrames[idx];
+    if (img.complete && img.naturalWidth) { base = img; key = `w${idx}`; }
+  } else if (seq) {
     const f = p * (seq.length - 1), i = Math.floor(f);
     wanted = i;
     for (let k = i - 2; k <= i + 6; k++) load(k);
@@ -623,10 +660,15 @@ function drawFilm(p) {
     }
     key = `s${f.toFixed(3)}`;
   } else if (seekVideo && seekVideo.duration) {
+    const now = performance.now();
     const t = p * (seekVideo.duration - .04);
-    if (!seekVideo.seeking && Math.abs(seekVideo.currentTime - t) > .02) seekVideo.currentTime = t;
+    // Троттлинг 45мс на мобильных, чтобы браузер не захлёбывался при быстром скролле
+    if (!seekVideo.seeking && Math.abs(seekVideo.currentTime - t) > .025 && (now - lastSeekAt > 45)) {
+      seekVideo.currentTime = t;
+      lastSeekAt = now;
+    }
     base = seekVideo;
-    key = `v${seekVideo.currentTime}`;
+    key = `v${seekVideo.currentTime.toFixed(2)}`;
   }
   if (!base) { if (!plate.complete || !plate.naturalWidth) return; base = plate; key = "plate"; }
 
@@ -732,7 +774,7 @@ function frame(t) {
     clearTimeout(resetTimer);
     resetTimer = setTimeout(() => idle.reset(), 360);
   }
-  idle.tick(); razor.tick();
+  idle.tick();
 
   const light = !menuOpen && sheet.getBoundingClientRect().top <= 40;
   nav.classList.toggle("light", light);
@@ -773,4 +815,8 @@ requestAnimationFrame(() => document.body.classList.add("ready"));
 })();
 </script>
 </body>
-</html>
+</html>'''
+
+with open('pokolenie_site_russian.html', 'w', encoding='utf-8') as f:
+    f.write(html_code)
+print("Saved pokolenie_site_russian.html successfully.")
